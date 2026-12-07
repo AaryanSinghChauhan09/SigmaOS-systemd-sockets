@@ -1,164 +1,139 @@
-//! SigmaOS-systemd-sockets — CLI over the persistent socket store.
+//! SigmaOS-systemd-sockets — socket unit CLI.
 //!
 //! Commands:
-//!   socket add <id> <name> [kind] [detail]
-//!   socket list
-//!   event add <id> <subject> [detail] [timestamp]
-//!   event list
-//!   stats
+//!   list                  all .socket units
+//!   show <unit>           parsed listens + options
+//!   live                  systemctl list-units --type=socket
+//!   parse <file>          parse a .socket file
+//!   listens <unit>        listen addresses only
 //!
-//! Store location: `--store PATH`, `$SIGMAOS_SYSTEMD_SOCKETS_STORE`, else
-//! `$XDG_STATE_HOME/sigmaos/systemd-sockets.db`.
+//! Env: SIGMAOS_SYSTEMCTL, SIGMAOS_SOCKET_DIRS.
 
-use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use systemd_sockets::{Event, Socket, SystemdSockets};
+use systemd_sockets::{all_sockets, list_sockets_live, load_socket, parse_socket_unit};
 
 fn fail(msg: impl std::fmt::Display) -> ExitCode {
     eprintln!("sigmaos-systemd-sockets: {msg}");
-    ExitCode::FAILURE
+    ExitCode::from(1)
 }
 
-fn usage() -> ! {
-    eprintln!(
-        "usage: sigmaos-systemd-sockets [--store PATH] <command>\n\
-         \n\
-         commands:\n\
-         \x20 socket add <id> <name> [kind] [detail]\n\
-         \x20 socket list\n\
-         \x20 event add <id> <subject> [detail] [timestamp]\n\
-         \x20 event list\n\
-         \x20 stats"
-    );
-    std::process::exit(2);
+fn usage() -> ExitCode {
+    eprintln!("usage: sigmaos-systemd-sockets <list|show|live|parse|listens> ...");
+    ExitCode::from(2)
 }
 
-fn store_path(args: &[String]) -> Result<(PathBuf, Vec<String>), ExitCode> {
-    let mut path = std::env::var("SIGMAOS_SYSTEMD_SOCKETS_STORE")
-        .map(PathBuf::from)
-        .ok()
-        .or_else(|| {
-            std::env::var("XDG_STATE_HOME")
-                .ok()
-                .map(|d| PathBuf::from(d).join("sigmaos/systemd-sockets.db"))
-        })
-        .or_else(|| {
-            std::env::var("HOME")
-                .ok()
-                .map(|h| PathBuf::from(h).join(".local/state/sigmaos/systemd-sockets.db"))
-        })
-        .unwrap_or_else(|| PathBuf::from("systemd-sockets.db"));
-    let mut rest = Vec::new();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if a == "--store" {
-            match it.next() {
-                Some(p) => path = PathBuf::from(p),
-                None => return Err(fail("--store requires a path")),
-            }
-        } else {
-            rest.push(a.clone());
-        }
+fn family_name(f: systemd_sockets::SocketFamily) -> &'static str {
+    use systemd_sockets::SocketFamily::*;
+    match f {
+        Stream => "stream",
+        Datagram => "datagram",
+        SeqPacket => "seqpacket",
+        Fifo => "fifo",
+        MessageQueue => "mq",
+        Netlink => "netlink",
+        UsbFunction => "usb",
+        Special => "special",
+        Unknown => "unknown",
     }
-    Ok((path, rest))
 }
 
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+fn print_unit(name: &str, s: &systemd_sockets::SocketUnit) {
+    println!("{name} → {}", s.activated_service());
+    for l in &s.listens {
+        let detail = if let Some(p) = &l.path {
+            p.clone()
+        } else if let Some(p) = l.port {
+            format!("port {}", p)
+        } else {
+            l.address.clone()
+        };
+        let extra = if l.abstract_socket { " (abstract)" } else { "" };
+        println!("  {} {}{}", family_name(l.family), detail, extra);
+    }
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        usage();
-    }
-    let (path, rest) = match store_path(&args) {
-        Ok(v) => v,
-        Err(code) => return code,
+    let Some(cmd) = args.first() else {
+        return usage();
     };
-    let mut store = match SystemdSockets::load_from(&path) {
-        Ok(s) => s,
-        Err(e) => return fail(format!("cannot load {}: {e}", path.display())),
-    };
-    let (cmd, rest) = match rest.split_first() {
-        Some((c, sub)) => (c.as_str(), sub),
-        None => usage(),
-    };
-
-    let mut dirty = false;
-    match cmd {
-        "socket" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, name) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(n)) => (i.clone(), n.clone()),
-                    _ => usage(),
-                };
-                let kind = rest.get(3).cloned().unwrap_or_else(|| "default".into());
-                let detail = rest.get(4).cloned().unwrap_or_default();
-                match store.add_socket(Socket {
-                    id,
-                    name,
-                    kind,
-                    detail,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
-                }
+    match cmd.as_str() {
+        "list" => {
+            let units = all_sockets();
+            if units.is_empty() {
+                println!("no .socket units found");
             }
-            Some("list") => {
-                for it in store.sockets() {
-                    println!("{}\t{}\t{}\t{}", it.id, it.name, it.kind, it.detail);
-                }
+            for (n, s) in units {
+                print_unit(&n, &s);
             }
-            _ => usage(),
+            ExitCode::SUCCESS
+        }
+        "show" => {
+            let Some(n) = args.get(1) else { return usage() };
+            match load_socket(n) {
+                Ok(s) => {
+                    print_unit(n, &s);
+                    println!("description: {}", s.description);
+                    println!("accept: {}", s.accept);
+                    println!("max_connections: {:?}", s.max_connections);
+                    println!(
+                        "max_connections_per_source: {:?}",
+                        s.max_connections_per_source
+                    );
+                    println!("service: {:?}", s.service);
+                    println!("socket_mode: {:?}", s.socket_mode);
+                    println!("directory_mode: {:?}", s.directory_mode);
+                    println!("remove_on_stop: {}", s.remove_on_stop);
+                    println!("free_bind: {}", s.free_bind);
+                    println!("transparent: {}", s.transparent);
+                    println!("pass_credentials: {}", s.pass_credentials);
+                    println!("pass_security: {}", s.pass_security);
+                    println!("timestamping: {}", s.timestamping);
+                    println!("tcp_congestion: {:?}", s.tcp_congestion);
+                    println!("ip_ttl: {:?}", s.ip_ttl);
+                    println!("mark: {:?}", s.mark);
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(e),
+            }
+        }
+        "live" => match list_sockets_live() {
+            Ok(v) => {
+                for (u, s, d) in v {
+                    println!("{u}\t{s}\t{d}");
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(e),
         },
-        "event" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, subject) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(s)) => (i.clone(), s.clone()),
-                    _ => usage(),
-                };
-                let detail = rest.get(3).cloned().unwrap_or_default();
-                let timestamp = match rest.get(4) {
-                    Some(t) => match t.parse::<u64>() {
-                        Ok(v) => v,
-                        Err(_) => return fail(format!("invalid timestamp: {t}")),
-                    },
-                    None => now(),
-                };
-                match store.add_event(Event {
-                    id,
-                    subject,
-                    detail,
-                    timestamp,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
+        "parse" => {
+            let Some(f) = args.get(1) else { return usage() };
+            match std::fs::read_to_string(f) {
+                Ok(text) => {
+                    let name = std::path::Path::new(f)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("socket");
+                    let s = parse_socket_unit(name, &text);
+                    print_unit(name, &s);
+                    ExitCode::SUCCESS
                 }
+                Err(e) => fail(e),
             }
-            Some("list") => {
-                for e in store.events() {
-                    println!("{}\t{}\t{}\t{}", e.id, e.subject, e.timestamp, e.detail);
+        }
+        "listens" => {
+            let Some(n) = args.get(1) else { return usage() };
+            match load_socket(n) {
+                Ok(s) => {
+                    for l in &s.listens {
+                        println!("{}", l.address);
+                    }
+                    ExitCode::SUCCESS
                 }
+                Err(e) => fail(e),
             }
-            _ => usage(),
-        },
-        "stats" => {
-            println!("sockets: {}", store.socket_count());
-            println!("events: {}", store.event_count());
         }
         _ => usage(),
     }
-
-    if dirty {
-        if let Err(e) = store.save_to(&path) {
-            return fail(format!("cannot save {}: {e}", path.display()));
-        }
-    }
-    ExitCode::SUCCESS
 }
