@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-systemd-sockets — socket unit CLI.
 //!
 //! Commands:
