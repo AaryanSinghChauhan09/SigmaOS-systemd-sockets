@@ -1,10 +1,16 @@
-// Integration test for SigmaOS-systemd-sockets
-// Verifies the crate builds and links as a dependency.
-#![allow(unused_imports)]
+// SPDX-License-Identifier: GPL-3.0-or-later
+#![forbid(unsafe_code)]
 
-use systemd_sockets as _;
+use systemd_sockets::parse_socket_unit;
 
 #[test]
-fn crate_links_and_runs() {
-    assert_eq!(2 + 2, 4);
+fn parse_socket_unit_extracts_listen_stream() {
+    // Arrange
+    let unit = "[Socket]\nListenStream=/run/sigmaos.sock\n";
+
+    // Act
+    let parsed = parse_socket_unit("sigma.socket", unit);
+
+    // Assert
+    assert!(!parsed.listens.is_empty());
 }
