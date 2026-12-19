@@ -1,6 +1,6 @@
 ---
 name: sigmaos-systemd-sockets-maintenance
-description: Maintain SigmaOS-systemd-sockets (system): systemd sockets
+description: "Maintain SigmaOS-systemd-sockets (system): systemd sockets"
 ---
 
 # SigmaOS-systemd-sockets Maintenance & Parity Skill
