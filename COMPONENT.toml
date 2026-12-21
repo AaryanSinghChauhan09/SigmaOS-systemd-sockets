@@ -7,7 +7,7 @@ description = "systemd sockets"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["sigmaos-systemd-sockets"]
 depends_on = []
 
 [maturity]
