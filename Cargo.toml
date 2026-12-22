@@ -3,7 +3,7 @@ name = "SigmaOS-systemd-sockets"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-description = "SigmaOS systemd-sockets component - init_system"
+description = "systemd sockets"
 
 [lib]
 name = "systemd_sockets"
