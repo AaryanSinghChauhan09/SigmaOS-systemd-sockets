@@ -4,7 +4,7 @@ systemd sockets
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-systemd-sockets`
 - **Maturity:** Implemented
 - **Language:** rust
 
